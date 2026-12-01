@@ -1,0 +1,16 @@
+# runtime state (scripts write to %LOCALAPPDATA%\CC_Doit; kept here as guard)
+config.json
+state/
+logs/
+reports/
+backups/
+*.log
+
+# local / editor
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# build artifacts
+*.zip
