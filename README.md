@@ -59,9 +59,13 @@ Claude Desktop 按应用标识发现，非标准位置可通过 `CC_DOIT_DESKTOP
 
 在仓库根目录运行 `python3 macos/firewall/build.py /tmp/cc-doit-build` 可编译原生宿主和 Network Extension，需要 Xcode Command Line Tools。部署需要为宿主和系统扩展分别准备匹配 bundle ID 的 Developer ID provisioning profile，并包含 Network Extension 权限，宿主还需要 System Extension 安装权限。
 
+签名身份及其私钥保存在 macOS 钥匙串中。将两个描述文件放在下方的仓库外目录，每次构建使用独立的临时输出目录。
+
 ```sh
-python3 macos/firewall/build.py ./signed-build --team "$TEAM_ID" --identity "$SIGNING_IDENTITY" \
-  --host-profile ./host.provisionprofile --filter-profile ./filter.provisionprofile
+profile_dir="$HOME/Library/Application Support/CC_Doit/signing"
+signed_output=$(mktemp -d /tmp/cc-doit-sign.XXXXXXXX) || exit 1
+python3 macos/firewall/build.py "$signed_output" --team "$TEAM_ID" --identity "$SIGNING_IDENTITY" \
+  --host-profile "$profile_dir/host.provisionprofile" --filter-profile "$profile_dir/filter.provisionprofile"
 ```
 
 对外分发时还需完成 Apple 公证。将签名的 CCDoitFirewall.app 安装到 /Applications，运行 `firewall apply` 并完成 macOS 系统授权。过滤器根据源应用的签名身份识别 Claude Desktop 及其 Electron 辅助进程，只丢弃匹配的出站 UDP。`status` 读取系统过滤配置；实际拦截效果需要在部署后以真实 UDP 流量验证。
