@@ -17,7 +17,8 @@ def replace(path, content)
 end
 
 begin
-  action, root, state, group = ARGV
+  action, root, state, group, standalone = ARGV
+  standalone = nil if standalone.to_s.empty?
   journal = File.join(state, 'verge-route.json')
   FileUtils.mkdir_p(state)
   File.open(journal + '.lock', 'a', 0600) do |lock|
@@ -29,6 +30,8 @@ begin
     end
     if action == 'rollback'
       path = saved.fetch('path')
+    elsif standalone
+      path = File.realpath(standalone)
     else
       index = load_yaml(File.join(root, 'profiles.yaml'))
       items = index.fetch('items')
@@ -41,16 +44,18 @@ begin
     end
     raw = File.read(path)
     config = load_yaml(path)
-    prepend = config.fetch('prepend', [])
+    key = standalone ? 'rules' : 'prepend'
+    prepend = config.fetch(key, [])
     if action == 'status'
-      puts JSON.generate(managed: !!saved, active_profile: saved && saved['path'] == path,
+      runtime_config = standalone ? config : load_yaml(File.join(root, 'clash-verge.yaml'))
+      puts JSON.generate(controller_socket: runtime_config['external-controller-unix'], managed: !!saved, active_profile: saved && saved['path'] == path,
                          rules: saved && saved['rules'], configured: !!(saved && saved['path'] == path && prepend.take(4) == saved['rules']))
     elsif action == 'apply'
       raise 'invalid proxy group' if group.to_s.strip.empty? || group.match?(/[,\r\n]/)
-      groups = load_yaml(File.join(root, 'clash-verge.yaml')).fetch('proxy-groups')
+      groups = (standalone ? config : load_yaml(File.join(root, 'clash-verge.yaml'))).fetch('proxy-groups')
       raise 'unknown proxy group' unless groups.any? { |g| g['name'] == group }
       rules = %w[anthropic.com claude.ai claude.com claudeusercontent.com].map { |d| "DOMAIN-SUFFIX,#{d},#{group}" }
-      after = config.merge('prepend' => rules + prepend).to_yaml
+      after = config.merge(key => rules + prepend).to_yaml
       if saved
         raise 'rollback existing changes first' unless saved['path'] == path && saved['rules'] == rules && [saved['before'], saved['after']].include?(raw)
         after = saved['after']

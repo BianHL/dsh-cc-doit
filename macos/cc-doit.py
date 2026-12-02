@@ -139,20 +139,36 @@ def auth_status():
     return "unknown"
 
 
-def desktop():
-    for base in (HOME / "Applications", Path("/Applications")):
-        contents = base / "Claude.app/Contents"
-        if (contents / "Info.plist").is_file():
-            with (contents / "Info.plist").open("rb") as stream:
-                version = plistlib.load(stream).get("CFBundleShortVersionString")
-            archive = contents / "Resources/app.asar"
-            hits = None
-            if archive.is_file() and archive.stat().st_size:
-                with archive.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                    hits = [key for key in ("RTCPeerConnection", "getUserMedia", "iceServers", "stun:")
-                            if data.find(key.encode()) >= 0]
-            return {"version": version, "webrtc_keywords": hits}
+def desktop_bundle():
+    override = os.environ.get("CC_DOIT_DESKTOP_APP")
+    candidates = [Path(override).expanduser()] if override else [
+        HOME / "Applications/Claude.app", Path("/Applications/Claude.app")]
+    if not override and not any(p.is_dir() for p in candidates):
+        matches = run("/usr/bin/mdfind", "kMDItemCFBundleIdentifier == 'com.anthropic.claudefordesktop'")
+        candidates.extend(Path(line) for line in matches.stdout.splitlines())
+    for candidate in candidates:
+        info = candidate / "Contents/Info.plist"
+        if info.is_file() and plistlib.loads(info.read_bytes()).get("CFBundleIdentifier") == "com.anthropic.claudefordesktop":
+            return candidate.resolve()
+    if override:
+        raise ValueError("CC_DOIT_DESKTOP_APP must point to a Claude Desktop app bundle")
     return None
+
+
+def desktop():
+    bundle = desktop_bundle()
+    if not bundle:
+        return None
+    contents = bundle / "Contents"
+    with (contents / "Info.plist").open("rb") as stream:
+        version = plistlib.load(stream).get("CFBundleShortVersionString")
+    archive = contents / "Resources/app.asar"
+    hits = None
+    if archive.is_file() and archive.stat().st_size:
+        with archive.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            hits = [key for key in ("RTCPeerConnection", "getUserMedia", "iceServers", "stun:")
+                    if data.find(key.encode()) >= 0]
+    return {"version": version, "webrtc_keywords": hits}
 
 
 def profile_path(browser, profile):
@@ -249,7 +265,7 @@ def snapshot(network, verify):
     except (ValueError, OSError):
         data["routing"] = {"configured": False}
     if not data["routing"]["configured"]:
-        warnings.append("Claude domain rules unconfirmed in active Verge profile")
+        warnings.append("Claude domain routing unverified for the current proxy")
     elif data["routing"].get("runtime") != "active":
         warnings.append("Claude rules missing or unverified in running Mihomo")
     previous_report = STATE / "verify-latest.json"
@@ -310,9 +326,12 @@ def schedule(action, network):
     arguments = [sys.executable, str(Path(__file__).resolve()), "verify"]
     if network:
         arguments.append("--network")
+    locations = {name: str(Path(os.environ[name]).expanduser().resolve()) for name in
+                 ("CC_DOIT_VERGE_DIR", "CC_DOIT_MIHOMO_CONFIG", "CC_DOIT_MIHOMO_SOCKET", "CC_DOIT_DESKTOP_APP")
+                 if os.environ.get(name)}
     plist = plistlib.dumps({
         "Label": LABEL, "ProgramArguments": arguments,
-        "EnvironmentVariables": {"CC_DOIT_STATE": str(STATE), "PATH": os.environ.get("PATH", os.defpath)},
+        "EnvironmentVariables": {**locations, "CC_DOIT_STATE": str(STATE), "PATH": os.environ.get("PATH", os.defpath)},
         "StartCalendarInterval": {"Weekday": 1, "Hour": 10, "Minute": 0},
     })
     created = not AGENT.exists()
@@ -330,19 +349,31 @@ def schedule(action, network):
 
 
 def routing(action, group=""):
-    root = HOME / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
+    root = Path(os.environ.get("CC_DOIT_VERGE_DIR") or HOME / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev").expanduser()
+    config = os.environ.get("CC_DOIT_MIHOMO_CONFIG", "")
+    if config:
+        config = str(Path(config).expanduser().resolve())
+    if action == "status" and not config and not (root / "profiles.yaml").exists():
+        return {"backend": "unmanaged", "configured": None, "runtime": "unknown"}
     helper = Path(__file__).with_name("verge.rb")
-    proc = run("/usr/bin/ruby", str(helper), action, str(root), str(STATE), group)
+    proc = run("/usr/bin/ruby", str(helper), action, str(root), str(STATE), group, config)
     if proc.returncode:
-        raise ValueError("Clash Verge rules unavailable or conflicting; check the active profile, group and saved changes")
+        raise ValueError("Proxy rules unavailable or conflicting; check the active profile, group and saved changes")
     result = json.loads(proc.stdout)
+    result["backend"] = "mihomo" if config else "verge"
     if action == "status":
         rules = result.pop("rules") or []
-        socket = Path(f"/var/run/clash-verge-service/users/{os.getuid()}/verge-mihomo.sock")
-        if not socket.is_socket():
-            socket = Path(tempfile.gettempdir()) / "verge-mihomo.sock"
+        declared = result.pop("controller_socket", None)
+        override = os.environ.get("CC_DOIT_MIHOMO_SOCKET")
+        candidates = [Path(declared).expanduser()] if declared else []
+        if not config:
+            candidates.extend([Path(f"/var/run/clash-verge-service/users/{os.getuid()}/verge-mihomo.sock"),
+                               Path(tempfile.gettempdir()) / "verge-mihomo.sock"])
+        if override:
+            candidates = [Path(override).expanduser()]
+        socket = next((p for p in candidates if p.is_absolute() and p.is_socket()), None)
         result["runtime"] = "unknown"
-        if socket.is_socket():
+        if socket is not None:
             def query(endpoint):
                 response = run("/usr/bin/curl", "-qfsS", "--max-time", "3", "--noproxy", "*",
                                "--unix-socket", str(socket), "http://localhost/" + endpoint)
@@ -379,12 +410,13 @@ def sample_udp(seconds):
     deadline = time.monotonic() + seconds
     observed = set()
     processes = set()
-    while True:
+    bundle = desktop_bundle()
+    while bundle:
         listing = run("/bin/ps", "-axo", "pid=,comm=")
         if listing.returncode:
             raise ValueError("cannot enumerate processes")
         pids = [pid for pid, executable in re.findall(r"^\s*(\d+)\s+(/.+)$", listing.stdout, re.MULTILINE)
-                if "/Claude.app/Contents/" in executable]
+                if executable.startswith(str(bundle / "Contents") + "/")]
         processes.update(pids)
         if pids:
             sockets = run("/usr/sbin/lsof", "-nP", "-a", "-p", ",".join(pids), "-iUDP", "-Fn")

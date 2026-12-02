@@ -125,6 +125,30 @@ class MacOS(unittest.TestCase):
         self.assertEqual(self.cli("routing", "rollback").returncode, 0)
         self.assertEqual(path.read_text(), original)
 
+    def test_standalone_mihomo_without_verge(self):
+        report = json.loads(self.cli("routing", "status").stdout)
+        self.assertEqual(report["backend"], "unmanaged")
+        config = self.home / "my router.yaml"
+        original = json.dumps({"proxy-groups": [{"name": "Office"}], "rules": ["MATCH,DIRECT"]})
+        config.write_text(original)
+        self.env["CC_DOIT_MIHOMO_CONFIG"] = str(config)
+        self.assertEqual(self.cli("routing", "apply", "--group", "Office").returncode, 0)
+        report = json.loads(self.cli("routing", "status").stdout)
+        self.assertEqual(report["backend"], "mihomo")
+        self.assertTrue(report["configured"])
+        del self.env["CC_DOIT_MIHOMO_CONFIG"]
+        self.assertEqual(self.cli("routing", "rollback").returncode, 0)
+        self.assertEqual(config.read_text(), original)
+
+    def test_relocated_desktop(self):
+        bundle = self.home / "Custom Apps/Assistant.app"
+        contents = bundle / "Contents"
+        contents.mkdir(parents=True)
+        (contents / "Info.plist").write_bytes(cc.plistlib.dumps({
+            "CFBundleIdentifier": "com.anthropic.claudefordesktop", "CFBundleShortVersionString": "test"}))
+        self.env["CC_DOIT_DESKTOP_APP"] = str(bundle)
+        self.assertEqual(json.loads(self.cli("desktop").stdout)["claude_desktop"]["version"], "test")
+
     def test_rollback_continues_after_failure(self):
         with patch.object(cc, "firewall", side_effect=ValueError("test")), patch.object(cc, "schedule"), \
                 patch.object(cc, "routing") as route:
