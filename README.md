@@ -56,6 +56,18 @@ python3 macos/firewall/build.py ./signed-build --team "$TEAM_ID" --identity "$SI
 
 对外分发时还需完成 Apple 公证。将签名的 CCDoitFirewall.app 安装到 /Applications，运行 `firewall apply` 并完成 macOS 系统授权。过滤器根据源应用的签名身份识别 Claude Desktop 及其 Electron 辅助进程，只丢弃匹配的出站 UDP。`status` 读取系统过滤配置；实际拦截效果需要在部署后以真实 UDP 流量验证。
 
+#### 签名组件的实机验收
+
+在测试 Mac 上记录系统版本、Claude 版本和每次操作的时间。在启用过滤前，选取能稳定触发 Claude 出站 UDP 的操作，以抓包或受控接收端确认有数据到达。若基线没有观测到 UDP，该场景的阻断结论为「未验证」。
+
+1. 运行 `firewall apply`，完成系统授权。确认 `systemextensionsctl list` 中过滤扩展已启用且活动，再检查 `firewall status`。
+2. 在终端运行以下命令观察过滤器的丢弃判定。重复基线操作，核对同一时段出现 Claude 的丢弃事件，且网络观测点没有收到对应 UDP。同时使用另一个应用向可达的受控端点发送 UDP，确认能够收到。
+3. 运行 `firewall rollback`，确认 `firewall status` 为 disabled，再次触发相同操作，确认 Claude 的 UDP 恢复。将三个时段的观察结果记录在验收报告中。
+
+```sh
+/usr/bin/log stream --style compact --predicate 'subsystem == "io.github.dd-bear.cc-doit.firewall.filter" AND category == "verdict"'
+```
+
 ## Windows 功能（S0 → S6）
 
 | 阶段 | 命令 | 作用 |
