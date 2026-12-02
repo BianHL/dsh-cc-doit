@@ -47,3 +47,13 @@ jobs:
           Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
           $r = @(Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity Error)
           if ($r.Count -gt 0) { $r | Format-Table | Out-String | Write-Host }
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.9'
+      - name: Offline macOS tests
+        run: python3 -B tests/test-macos.py
