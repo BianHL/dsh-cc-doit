@@ -13,6 +13,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import tempfile
 from datetime import datetime
 from urllib.parse import urlsplit
@@ -243,6 +244,29 @@ def snapshot(network, verify):
         return data
     failures = []
     warnings = []
+    try:
+        data["routing"] = routing("status")
+    except (ValueError, OSError):
+        data["routing"] = {"configured": False}
+    if not data["routing"]["configured"]:
+        warnings.append("Claude domain rules unconfirmed in active Verge profile")
+    elif data["routing"].get("runtime") != "active":
+        warnings.append("Claude rules missing or unverified in running Mihomo")
+    previous_report = STATE / "verify-latest.json"
+    if previous_report.is_file() and data["claude_desktop"]:
+        old = read_json(previous_report).get("claude_desktop") or {}
+        if old.get("version") and old["version"] != data["claude_desktop"]["version"]:
+            warnings.append("Claude Desktop version changed; repeat the UDP sample")
+    try:
+        data["desktop_udp_filter"] = firewall("status")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        data["desktop_udp_filter"] = "unknown"
+    if data["claude_desktop"] and data["desktop_udp_filter"] != "enabled":
+        warnings.append("desktop UDP filter is not enabled")
+    if network and proxy:
+        data["domestic_probe"] = direct_check(proxy)
+        if data["domestic_probe"] != "same-exit":
+            warnings.append("domestic direct/proxy exit comparison inconclusive or different")
     if not proxy:
         failures.append("HTTP(S) proxy not detected")
     elif not network:
@@ -305,6 +329,102 @@ def schedule(action, network):
     return "loaded"
 
 
+def routing(action, group=""):
+    root = HOME / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
+    helper = Path(__file__).with_name("verge.rb")
+    proc = run("/usr/bin/ruby", str(helper), action, str(root), str(STATE), group)
+    if proc.returncode:
+        raise ValueError("Clash Verge rules unavailable or conflicting; check the active profile, group and saved changes")
+    result = json.loads(proc.stdout)
+    if action == "status":
+        rules = result.pop("rules") or []
+        socket = Path(f"/var/run/clash-verge-service/users/{os.getuid()}/verge-mihomo.sock")
+        if not socket.is_socket():
+            socket = Path(tempfile.gettempdir()) / "verge-mihomo.sock"
+        result["runtime"] = "unknown"
+        if socket.is_socket():
+            def query(endpoint):
+                response = run("/usr/bin/curl", "-qfsS", "--max-time", "3", "--noproxy", "*",
+                               "--unix-socket", str(socket), "http://localhost/" + endpoint)
+                return json.loads(response.stdout) if response.returncode == 0 else {}
+            active = query("rules").get("rules")
+            config = query("configs")
+            mode = config.get("mode")
+            result["tun_enabled"] = config.get("tun", {}).get("enable")
+            if active is not None and mode:
+                head = [f"DOMAIN-SUFFIX,{r.get('payload')},{r.get('proxy')}" for r in active[:4]
+                        if r.get("type") == "DomainSuffix"]
+                result["runtime"] = "active" if mode == "rule" and rules and rules == head else "not-active"
+    return result
+
+
+def firewall(action):
+    host = Path("/Applications/CCDoitFirewall.app/Contents/MacOS/host")
+    if not host.is_file():
+        if action == "apply":
+            raise ValueError("install the signed CCDoitFirewall.app in /Applications first")
+        return "not-installed"
+    if action == "apply":
+        completed = subprocess.run([str(host), action])
+    else:
+        completed = run(str(host), action)
+    if completed.returncode:
+        raise ValueError("system extension operation failed")
+    return completed.stdout.strip() if action == "status" else action + "-completed"
+
+
+def sample_udp(seconds):
+    if not 1 <= seconds <= 300:
+        raise ValueError("sample duration must be 1–300 seconds")
+    deadline = time.monotonic() + seconds
+    observed = set()
+    processes = set()
+    while True:
+        listing = run("/bin/ps", "-axo", "pid=,comm=")
+        if listing.returncode:
+            raise ValueError("cannot enumerate processes")
+        pids = [pid for pid, executable in re.findall(r"^\s*(\d+)\s+(/.+)$", listing.stdout, re.MULTILINE)
+                if "/Claude.app/Contents/" in executable]
+        processes.update(pids)
+        if pids:
+            sockets = run("/usr/sbin/lsof", "-nP", "-a", "-p", ",".join(pids), "-iUDP", "-Fn")
+            if sockets.returncode not in (0, 1) or sockets.stderr.strip():
+                raise ValueError("UDP socket inspection incomplete")
+            observed.update(line[1:] for line in sockets.stdout.splitlines() if line.startswith("n"))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(1, remaining))
+    return {"seconds": seconds, "pids": sorted(processes), "udp_endpoints": sorted(observed),
+            "status": "sampled" if processes else "desktop-not-running"}
+
+
+def direct_check(proxy):
+    results = []
+    for options in (("--noproxy", "*"), ("--noproxy", "", "--proxy", proxy)):
+        response = run("/usr/bin/curl", "-q", "-fsS", "--max-time", "10", *options, "https://myip.ipip.net/")
+        match = re.search(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", response.stdout)
+        results.append(match.group() if response.returncode == 0 and match else None)
+    return "unavailable" if not all(results) else "same-exit" if results[0] == results[1] else "different-exit"
+
+
+def rollback_all():
+    operations = [("firewall", lambda: firewall("rollback")), ("schedule", lambda: schedule("remove", False)), ("routing", lambda: routing("rollback"))]
+    for backup in sorted(STATE.glob("*-webrtc.json")):
+        browser, _, profile = backup.name[:-len("-webrtc.json")].partition("-")
+        if browser in BROWSERS:
+            operations.append((backup.stem, lambda b=browser, p=profile: browser_policy(b, p, "rollback")))
+    results = {}
+    failures = []
+    for name, operation in operations:
+        try:
+            results[name] = operation()
+        except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+            failures.append(name)
+            results[name] = str(error)
+    return {"overall": "FAIL" if failures else "PASS", "operations": results}
+
+
 def install(force):
     source = Path(__file__).resolve().parents[1]
     target = HOME / ".dsh/skills/cc-doit"
@@ -312,7 +432,7 @@ def install(force):
         return str(target)
     if target.exists() and not force:
         raise ValueError("skill already installed; use install --force to update")
-    for name in ("SKILL.md", "README.md", "LICENSE", "macos/cc-doit.py"):
+    for name in ("SKILL.md", "README.md", "LICENSE", "macos/cc-doit.py", "macos/verge.rb"):
         destination = target / name
         write(destination, (source / name).read_bytes())
     return str(target)
@@ -331,7 +451,12 @@ def main():
     browser.add_argument("--profile", default="Default")
     route = commands.add_parser("route")
     route.add_argument("args", nargs=argparse.REMAINDER)
-    commands.add_parser("desktop")
+    commands.add_parser("desktop").add_argument("--sample", type=int, metavar="SECONDS")
+    rules = commands.add_parser("routing")
+    rules.add_argument("action", choices=("apply", "status", "rollback"))
+    rules.add_argument("--group", default="")
+    commands.add_parser("firewall").add_argument("action", choices=("apply", "status", "rollback"))
+    commands.add_parser("rollback")
     job = commands.add_parser("schedule")
     job.add_argument("action", choices=("status", "install", "remove"))
     job.add_argument("--network", action="store_true", help="run network probes in scheduled checks")
@@ -361,6 +486,14 @@ def main():
             result = {"status": browser_policy(args.browser, args.profile, args.action)}
         elif args.command == "desktop":
             result = {"claude_desktop": desktop()}
+            if args.sample is not None:
+                result["udp"] = sample_udp(args.sample)
+        elif args.command == "firewall":
+            result = {"status": firewall(args.action)}
+        elif args.command == "routing":
+            result = routing(args.action, args.group)
+        elif args.command == "rollback":
+            result = rollback_all()
         elif args.command == "schedule":
             result = {"status": schedule(args.action, args.network)}
         elif args.command == "install":

@@ -57,3 +57,5 @@ jobs:
           python-version: '3.9'
       - name: Offline macOS tests
         run: python3 -B tests/test-macos.py
+      - name: Compile macOS content filter and host
+        run: python3 macos/firewall/build.py "$RUNNER_TEMP/firewall-build"

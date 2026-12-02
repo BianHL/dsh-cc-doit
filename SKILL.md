@@ -20,9 +20,9 @@ metadata:
 在技能根目录用 `python3 macos/cc-doit.py` 调用，需要 Python 3.9+：
 
 - 先运行 `setup detect` 和 `baseline` 获取只读结果。需要网络验证时运行 `verify --network`。
-- 用 `route -- [Claude Code 参数]` 以当前探测到的 HTTP(S) 代理启动 Claude Code。macOS 版不编辑 v2rayN 或 Clash 的路由规则。
+- 用 `route -- [Claude Code 参数]` 以当前探测到的 HTTP(S) 代理启动 Claude Code。Clash Verge Rev 可用 `routing apply --group "代理组名"`，重新应用订阅后用 `routing status` 查看运行状态。
 - Chrome／Edge 完全退出后，用 `webrtc apply chrome` 或 `webrtc apply edge` 设置指定 profile，用对应的 `webrtc rollback` 恢复。加 `--profile "Profile 1"` 可指定非默认 profile。
-- `desktop` 读取 Claude.app 的版本并扫描 WebRTC 关键字。桌面端 UDP 阻断和采样仅适用于 Windows。
+- `desktop` 读取 Claude.app 的版本并扫描 WebRTC 关键字。用 `desktop --sample 30` 抽测运行进程。可选签名过滤组件及其系统授权见 README，使用 `firewall apply/status/rollback` 管理。用 `rollback` 统一撤销。
 - 用 `schedule install` 注册每周检查，`schedule remove` 取消。需要探测外网时加 `--network`。状态默认保存在 `~/Library/Application Support/CC_Doit`。
 - 用 `install` 将本仓库安装到 DSH 技能目录。完整命令见 README。
 

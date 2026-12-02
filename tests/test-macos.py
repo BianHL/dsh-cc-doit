@@ -93,6 +93,7 @@ class MacOS(unittest.TestCase):
 
     def test_verify_distinguishes_probe_success_failure_and_skip(self):
         with patch.multiple(cc, auth_status=lambda: "logged-in", desktop=lambda: None,
+                            routing=lambda action: {"configured": True, "runtime": "active"}, firewall=lambda action: "not-installed", direct_check=lambda proxy: "same-exit",
                             settings=lambda: ("http://localhost:7897", "test", "JP")):
             self.assertEqual(cc.snapshot(False, True)["overall"], "WARN")
             with patch.object(cc, "probe", return_value=("401", "192.0.2.1", "JP")):
@@ -101,6 +102,35 @@ class MacOS(unittest.TestCase):
                 self.assertEqual(cc.snapshot(True, True)["overall"], "FAIL")
             with patch.object(cc, "probe", return_value=("403", "", "")):
                 self.assertEqual(cc.snapshot(True, True)["overall"], "FAIL")
+
+    def test_verge_profile_lifecycle_and_conflict(self):
+        root = self.home / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
+        (root / "profiles").mkdir(parents=True)
+        index = {"current": "sub", "items": [{"uid": "sub", "option": {"rules": "r"}},
+                                              {"uid": "r", "type": "rules", "file": "r.yaml"}]}
+        (root / "profiles.yaml").write_text(json.dumps(index))
+        (root / "clash-verge.yaml").write_text('{"proxy-groups":[{"name":"Test"}]}')
+        path = root / "profiles/r.yaml"
+        original = "# user comment\nprepend: []\nappend: []\n"
+        path.write_text(original)
+        self.assertEqual(self.cli("routing", "apply", "--group", "missing").returncode, 2)
+        for _ in range(2):
+            self.assertEqual(self.cli("routing", "apply", "--group", "Test").returncode, 0)
+        applied = path.read_text()
+        self.assertEqual(applied.count("DOMAIN-SUFFIX"), 4)
+        self.assertTrue(json.loads(self.cli("routing", "status").stdout)["configured"])
+        path.write_text(applied + "# concurrent user edit\n")
+        self.assertEqual(self.cli("routing", "rollback").returncode, 2)
+        path.write_text(applied)
+        self.assertEqual(self.cli("routing", "rollback").returncode, 0)
+        self.assertEqual(path.read_text(), original)
+
+    def test_rollback_continues_after_failure(self):
+        with patch.object(cc, "firewall", side_effect=ValueError("test")), patch.object(cc, "schedule"), \
+                patch.object(cc, "routing") as route:
+            result = cc.rollback_all()
+        self.assertEqual(result["overall"], "FAIL")
+        route.assert_called_once_with("rollback")
 
     def test_install_and_route_exit_code(self):
         destination = self.home / ".dsh/skills/cc-doit"

@@ -26,13 +26,27 @@ python3 macos/cc-doit.py verify --network
 | `verify [--network]` | 写入校验报告。退出码 0 表示 PASS 或 WARN，1 表示 FAIL，2 表示执行错误 |
 | `route -- [Claude Code 参数]` | 以探测到的 HTTP(S) 代理启动 Claude Code，只修改此次进程及其子进程的代理环境，并清除这次启动的代理绕过变量 |
 | `webrtc status / apply / rollback chrome\|edge [--profile "Profile 1"]` | 查看、设置或恢复指定 Chromium profile 的 WebRTC 首选项。默认 profile 为 `Default`，写入前须完全退出对应浏览器 |
-| `desktop` | 检查 Claude.app 版本并扫描 app.asar 中的 WebRTC 关键字 |
+| `routing apply --group "代理组名"`、`routing status`、`routing rollback` | 向 Clash Verge Rev 当前订阅的规则扩展置顶四条 Claude 域名规则。写入和恢复后在 Verge 中重新应用当前订阅，再用 status 查看运行中核心的规则顺序和模式 |
+| `desktop [--sample 30]` | 读取版本与 WebRTC 关键字。对正在运行的 Claude Desktop 及其辅助进程按秒抽查 UDP 套接字 |
+| `firewall apply / status / rollback` | 启用、查看或移除 Claude 出站 UDP 内容过滤配置，需要安装签名的可选组件 |
+| `rollback` | 恢复本工具记录的浏览器 profile、Verge 规则，移除周检和过滤配置，逐项报告结果 |
 | `schedule status / install / remove` | 管理当前用户每周一 10:00 运行的 LaunchAgent。可用 `schedule install --network` 启用网络探测。移动脚本前请先移除任务 |
 | `install [--force]` | 安装为 DSH 技能到 `~/.dsh/skills/cc-doit`。安装后可使用 `python3 ~/.dsh/skills/cc-doit/macos/cc-doit.py` |
 
 代理探测顺序为 `CC_DOIT_PROXY`、已保存的代理、macOS 系统 HTTP(S) 代理、HTTP(S) 代理环境变量。可以用 `CC_DOIT_EXPECT_COUNTRY` 设置期望出口国家，默认不校验国家。报告和配置保存在 `~/Library/Application Support/CC_Doit`，可用 `CC_DOIT_STATE` 覆盖。
 
-只有传入 `--network` 才会通过探测到的代理请求 Anthropic API 和 Cloudflare。结果描述这两次显式代理探测。浏览器校验读取磁盘首选项，企业策略、扩展或 URL 级设置可能改变实际行为。macOS 版不会改写代理客户端路由规则，也不提供桌面端 UDP 防火墙规则或动态采样。
+传入 `verify --network` 后，经代理探测 Anthropic 和 Cloudflare，并分别经代理和强制直连访问国内出口查询服务。出口一致仅表示这两次请求观测到相同 IP。浏览器检查读取磁盘首选项。UDP 采样记录采样窗口内的套接字，不产生测试流量。
+
+### 可选桌面端 UDP 过滤组件
+
+在仓库根目录运行 `python3 macos/firewall/build.py /tmp/cc-doit-build` 可编译原生宿主和 Network Extension，需要 Xcode Command Line Tools。部署需要为宿主和系统扩展分别准备匹配 bundle ID 的 Developer ID provisioning profile，并包含 Network Extension 权限，宿主还需要 System Extension 安装权限。
+
+```sh
+python3 macos/firewall/build.py ./signed-build --team "$TEAM_ID" --identity "$SIGNING_IDENTITY" \
+  --host-profile ./host.provisionprofile --filter-profile ./filter.provisionprofile
+```
+
+对外分发时还需完成 Apple 公证。将签名的 CCDoitFirewall.app 安装到 /Applications，运行 `firewall apply` 并完成 macOS 系统授权。过滤器根据源应用的签名身份识别 Claude Desktop 及其 Electron 辅助进程，只丢弃匹配的出站 UDP。`status` 读取系统过滤配置；实际拦截效果需要在部署后以真实 UDP 流量验证。
 
 ## Windows 功能（S0 → S6）
 
