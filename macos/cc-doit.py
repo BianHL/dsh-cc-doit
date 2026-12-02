@@ -241,10 +241,19 @@ def snapshot(network, verify):
     code, ip, country = probe(proxy) if network and proxy else ("", "", "")
     browsers = {}
     for browser in BROWSERS:
+        root = profile_path(browser, "Default").parent.parent
+        profiles = {"Default"}
         try:
-            browsers[browser] = browser_policy(browser, "Default", "status")
-        except (OSError, ValueError):
-            browsers[browser] = "unreadable"
+            if root.is_dir():
+                profiles.update(p.name for p in root.iterdir() if (p / "Preferences").is_file())
+        except OSError:
+            browsers[browser + "/profiles"] = "unreadable"
+        for profile in sorted(profiles):
+            key = browser if profile == "Default" else f"{browser}/{profile}"
+            try:
+                browsers[key] = browser_policy(browser, profile, "status")
+            except (OSError, ValueError):
+                browsers[key] = "unreadable"
     auth = auth_status()
     data = {"timestamp": datetime.now().astimezone().isoformat(), "proxy": safe_proxy(proxy), "proxy_source": source,
             "network_probed": bool(network and proxy), "anthropic_http": code, "probe_ip": ip, "probe_country": country,
@@ -268,6 +277,8 @@ def snapshot(network, verify):
         warnings.append("Claude domain routing unverified for the current proxy")
     elif data["routing"].get("runtime") != "active":
         warnings.append("Claude rules missing or unverified in running Mihomo")
+    elif data["routing"].get("outbound") != "proxy":
+        warnings.append("Mihomo selected outbound: " + data["routing"].get("outbound", "unknown"))
     previous_report = STATE / "verify-latest.json"
     if previous_report.is_file() and data["claude_desktop"]:
         old = read_json(previous_report).get("claude_desktop") or {}
@@ -295,7 +306,7 @@ def snapshot(network, verify):
         warnings.append("Claude Code login could not be confirmed")
     for browser, policy in browsers.items():
         if policy not in (POLICY, "profile-missing"):
-            warnings.append(f"{browser} Default profile has no matching WebRTC preference")
+            warnings.append(f"{browser} has no matching WebRTC preference")
     data.update(overall="FAIL" if failures else "WARN" if warnings else "PASS",
                 failures=failures, warnings=warnings)
     write_json(STATE / "verify-latest.json", data)
@@ -329,6 +340,13 @@ def schedule(action, network):
     locations = {name: str(Path(os.environ[name]).expanduser().resolve()) for name in
                  ("CC_DOIT_VERGE_DIR", "CC_DOIT_MIHOMO_CONFIG", "CC_DOIT_MIHOMO_SOCKET", "CC_DOIT_DESKTOP_APP")
                  if os.environ.get(name)}
+    proxy, source, country = settings()
+    if proxy and source not in ("system HTTP(S) proxy", "config.json"):
+        if urlsplit(proxy).username is not None:
+            raise ValueError("weekly checks cannot store proxy credentials; configure a system proxy first")
+        locations["CC_DOIT_PROXY"] = proxy
+    if os.environ.get("CC_DOIT_EXPECT_COUNTRY"):
+        locations["CC_DOIT_EXPECT_COUNTRY"] = country
     plist = plistlib.dumps({
         "Label": LABEL, "ProgramArguments": arguments,
         "EnvironmentVariables": {**locations, "CC_DOIT_STATE": str(STATE), "PATH": os.environ.get("PATH", os.defpath)},
@@ -346,6 +364,26 @@ def schedule(action, network):
                 AGENT.unlink()
             raise ValueError(f"launchctl bootstrap failed: {result.stderr.strip()}")
     return "loaded"
+
+
+def selected_outbound(proxies, group):
+    visited = set()
+    name = group
+    while name and name not in visited:
+        visited.add(name)
+        node = proxies.get(name, {})
+        kind = str(node.get("type", "")).lower()
+        if kind == "direct" or name == "DIRECT":
+            return "direct"
+        if kind in ("reject", "rejectdrop", "pass", "loadbalance", "relay") or not kind:
+            return "unknown"
+        if "all" not in node and "now" not in node:
+            # Only known transport types establish a proxied outbound.
+            return "proxy" if kind in ("shadowsocks", "shadowsocksr", "socks5", "http", "vmess",
+                                        "vless", "trojan", "hysteria", "hysteria2", "tuic",
+                                        "wireguard", "ssh", "snell", "mieru", "anytls") else "unknown"
+        name = node.get("now")
+    return "unknown"
 
 
 def routing(action, group=""):
@@ -386,6 +424,9 @@ def routing(action, group=""):
                 head = [f"DOMAIN-SUFFIX,{r.get('payload')},{r.get('proxy')}" for r in active[:4]
                         if r.get("type") == "DomainSuffix"]
                 result["runtime"] = "active" if mode == "rule" and rules and rules == head else "not-active"
+                if result["runtime"] == "active":
+                    group = active[0]["proxy"]
+                    result["outbound"] = selected_outbound(query("proxies").get("proxies", {}), group)
     return result
 
 

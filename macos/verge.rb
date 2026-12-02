@@ -8,8 +8,41 @@ def load_yaml(path)
   YAML.safe_load(File.read(path), [], [], true) || {}
 end
 
-def replace(path, content)
+# Insert into the rule list without re-emitting unrelated YAML scalars or comments.
+def prepend_rules(raw, key, rules)
+  root = Psych.parse(raw).root
+  raise 'expected a mapping' unless root.is_a?(Psych::Nodes::Mapping)
+  pair = root.children.each_slice(2).find { |k, _| k.respond_to?(:value) && k.value == key }
+  node = pair ? pair.last : root
+  lines = raw.lines
+  line = lines.fetch(node.start_line)
+  column = node.start_column
+  values = rules.map { |r| JSON.generate(r) }
+  newline = raw.include?("\r\n") ? "\r\n" : "\n"
+  if pair && node.is_a?(Psych::Nodes::Sequence) && line[column] == '['
+    line.insert(column + 1, values.join(', ') + (node.children.empty? ? '' : ', '))
+  elsif pair && node.is_a?(Psych::Nodes::Sequence) && line[column] == '-'
+    lines.insert(node.start_line, values.map { |v| (' ' * column) + '- ' + v + newline }.join)
+  elsif !pair && line[column] == '{'
+    line.insert(column + 1, JSON.generate(key) + ': [' + values.join(', ') + ']' + (root.children.empty? ? '' : ', '))
+  elsif !pair && line[0, column].strip.empty?
+    lines.insert(node.start_line, (' ' * column) + key + ': [' + values.join(', ') + ']' + newline)
+  else
+    raise 'unsupported YAML rules layout; configuration left intact'
+  end
+  lines.join
+end
+
+def replace(path, content, preserve: false)
   Tempfile.create('cc-doit', File.dirname(path)) do |f|
+    if preserve
+      original = File.stat(path)
+      # macOS cp -p carries ACLs, ownership and mode onto the new inode.
+      raise 'cannot retain configuration metadata' unless system('/bin/cp', '-p', path, f.path)
+      copied = f.stat
+      raise 'configuration owner or group changed' unless [copied.uid, copied.gid] == [original.uid, original.gid]
+      f.truncate(0)
+    end
     f.write(content)
     f.close
     File.rename(f.path, path)
@@ -55,18 +88,19 @@ begin
       groups = (standalone ? config : load_yaml(File.join(root, 'clash-verge.yaml'))).fetch('proxy-groups')
       raise 'unknown proxy group' unless groups.any? { |g| g['name'] == group }
       rules = %w[anthropic.com claude.ai claude.com claudeusercontent.com].map { |d| "DOMAIN-SUFFIX,#{d},#{group}" }
-      after = config.merge(key => rules + prepend).to_yaml
+      after = prepend_rules(raw, key, rules)
+      raise 'rule insertion changed YAML structure' unless YAML.safe_load(after, [], [], true) == config.merge(key => rules + prepend)
       if saved
         raise 'rollback existing changes first' unless saved['path'] == path && saved['rules'] == rules && [saved['before'], saved['after']].include?(raw)
         after = saved['after']
       else
         replace(journal, JSON.generate(path: path, rules: rules, before: raw, after: after))
       end
-      replace(path, after) unless raw == after
+      replace(path, after, preserve: true) unless raw == after
       puts JSON.generate(status: 'configured-reapply-profile')
     else
       raise 'rules file changed since apply; backup retained' unless [saved['before'], saved['after']].include?(raw)
-      replace(path, saved['before']) unless raw == saved['before']
+      replace(path, saved['before'], preserve: true) unless raw == saved['before']
       File.unlink(journal)
       puts JSON.generate(status: 'restored-reapply-profile')
     end

@@ -93,7 +93,7 @@ class MacOS(unittest.TestCase):
 
     def test_verify_distinguishes_probe_success_failure_and_skip(self):
         with patch.multiple(cc, auth_status=lambda: "logged-in", desktop=lambda: None,
-                            routing=lambda action: {"configured": True, "runtime": "active"}, firewall=lambda action: "not-installed", direct_check=lambda proxy: "same-exit",
+                            routing=lambda action: {"configured": True, "runtime": "active", "outbound": "proxy"}, firewall=lambda action: "not-installed", direct_check=lambda proxy: "same-exit",
                             settings=lambda: ("http://localhost:7897", "test", "JP")):
             self.assertEqual(cc.snapshot(False, True)["overall"], "WARN")
             with patch.object(cc, "probe", return_value=("401", "192.0.2.1", "JP")):
@@ -102,6 +102,46 @@ class MacOS(unittest.TestCase):
                 self.assertEqual(cc.snapshot(True, True)["overall"], "FAIL")
             with patch.object(cc, "probe", return_value=("403", "", "")):
                 self.assertEqual(cc.snapshot(True, True)["overall"], "FAIL")
+
+    def test_verify_secondary_profile_and_outbound(self):
+        path = cc.profile_path("chrome", "Profile 1")
+        cc.write_json(path, {"webrtc": {"ip_handling_policy": "default"}})
+        route = {"configured": True, "runtime": "active", "outbound": "proxy"}
+        with patch.multiple(cc, auth_status=lambda: "logged-in", desktop=lambda: None,
+                            routing=lambda _: route, firewall=lambda _: "not-installed",
+                            probe=lambda _: ("401", "", ""), direct_check=lambda _: "same-exit",
+                            settings=lambda: ("http://localhost:1234", "test", "")):
+            report = cc.snapshot(True, True)
+            self.assertEqual(report["browser_preferences"]["chrome/Profile 1"], "default")
+            self.assertEqual(report["overall"], "WARN")
+            cc.write_json(path, {"webrtc": {"ip_handling_policy": cc.POLICY}})
+            self.assertEqual(cc.snapshot(True, True)["overall"], "PASS")
+            for outbound in ("direct", "unknown"):
+                route["outbound"] = outbound
+                self.assertEqual(cc.snapshot(True, True)["overall"], "WARN")
+
+    def test_selected_outbound(self):
+        nodes = {"a": {"type": "Selector", "now": "b"}, "b": {"type": "Fallback", "now": "leaf"}}
+        for leaf, expected in (({"type": "Direct"}, "direct"), ({"type": "Shadowsocks"}, "proxy"),
+                               ({"type": "Selector", "now": "a"}, "unknown"), ({}, "unknown")):
+            nodes["leaf"] = leaf
+            self.assertEqual(cc.selected_outbound(nodes, "a"), expected)
+
+    def test_weekly_proxy_and_country(self):
+        agent = self.home / "agent.plist"
+        def launch(*args):
+            loaded_query = args[1] == "print" and args[-1].endswith(cc.LABEL)
+            return subprocess.CompletedProcess(args, int(loaded_query))
+        with patch.object(cc, "AGENT", agent), patch.object(cc, "run", side_effect=launch), patch.dict(os.environ, self.env):
+            cc.schedule("install", True)
+            env = cc.plistlib.loads(agent.read_bytes())["EnvironmentVariables"]
+            self.assertEqual(env["CC_DOIT_EXPECT_COUNTRY"], "JP")
+            self.assertEqual(env["CC_DOIT_PROXY"], self.env["CC_DOIT_PROXY"])
+            agent.unlink()
+            os.environ["CC_DOIT_PROXY"] = "http://user:secret@localhost:1234"
+            with self.assertRaisesRegex(ValueError, "credentials"):
+                cc.schedule("install", True)
+            self.assertFalse(agent.exists())
 
     def test_verge_profile_lifecycle_and_conflict(self):
         root = self.home / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
@@ -129,16 +169,20 @@ class MacOS(unittest.TestCase):
         report = json.loads(self.cli("routing", "status").stdout)
         self.assertEqual(report["backend"], "unmanaged")
         config = self.home / "my router.yaml"
-        original = json.dumps({"proxy-groups": [{"name": "Office"}], "rules": ["MATCH,DIRECT"]})
+        original = "proxy-groups: [{name: Office}]\nproxies: [{username: on}] # keep\nrules:\n  - MATCH,DIRECT\n"
         config.write_text(original)
+        config.chmod(0o640)
         self.env["CC_DOIT_MIHOMO_CONFIG"] = str(config)
         self.assertEqual(self.cli("routing", "apply", "--group", "Office").returncode, 0)
+        self.assertEqual(config.stat().st_mode & 0o777, 0o640)
+        self.assertIn("proxies: [{username: on}] # keep", config.read_text())
         report = json.loads(self.cli("routing", "status").stdout)
         self.assertEqual(report["backend"], "mihomo")
         self.assertTrue(report["configured"])
         del self.env["CC_DOIT_MIHOMO_CONFIG"]
         self.assertEqual(self.cli("routing", "rollback").returncode, 0)
         self.assertEqual(config.read_text(), original)
+        self.assertEqual(config.stat().st_mode & 0o777, 0o640)
 
     def test_relocated_desktop(self):
         bundle = self.home / "Custom Apps/Assistant.app"

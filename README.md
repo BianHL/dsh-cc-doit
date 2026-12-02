@@ -30,7 +30,7 @@ python3 macos/cc-doit.py verify --network
 | `desktop [--sample 30]` | 读取版本与 WebRTC 关键字。对正在运行的 Claude Desktop 及其辅助进程按秒抽查 UDP 套接字 |
 | `firewall apply / status / rollback` | 启用、查看或移除 Claude 出站 UDP 内容过滤配置，需要安装签名的可选组件 |
 | `rollback` | 恢复本工具记录的浏览器 profile、Verge 规则，移除周检和过滤配置，逐项报告结果 |
-| `schedule status / install / remove` | 管理当前用户每周一 10:00 运行的 LaunchAgent。可用 `schedule install --network` 启用网络探测。移动脚本前请先移除任务 |
+| `schedule status / install / remove` | 管理当前用户每周一 10:00 运行的 LaunchAgent。可用 `schedule install --network` 启用网络探测。周检保留环境指定的无凭据代理和期望国家；含凭据的环境代理会阻止安装。移动脚本前请先移除任务 |
 | `install [--force]` | 安装为 DSH 技能到 `~/.dsh/skills/cc-doit`。安装后可使用 `python3 ~/.dsh/skills/cc-doit/macos/cc-doit.py` |
 
 代理探测顺序为 `CC_DOIT_PROXY`、已保存的代理、macOS 系统 HTTP(S) 代理、HTTP(S) 代理环境变量。可以用 `CC_DOIT_EXPECT_COUNTRY` 设置期望出口国家，默认不校验国家。报告和配置保存在 `~/Library/Application Support/CC_Doit`，可用 `CC_DOIT_STATE` 覆盖。
@@ -39,11 +39,11 @@ python3 macos/cc-doit.py verify --network
 
 - **独立 Mihomo 配置**：用 `CC_DOIT_MIHOMO_CONFIG` 指向当前使用的可写 YAML，再用 `routing apply --group` 指定该配置已有的代理组。订阅生成的文件可能在更新时被覆盖。
 - **Clash Verge Rev**：自动读取当前用户的活动订阅。非默认数据目录可用 `CC_DOIT_VERGE_DIR` 指定。
-- 运行状态检查优先采用 `CC_DOIT_MIHOMO_SOCKET`，其次读取配置声明的 Unix socket。其他代理客户端的域名分流由客户端管理，报告中显示为未验证。
+- 运行状态检查优先采用 `CC_DOIT_MIHOMO_SOCKET`，其次读取配置声明的 Unix socket。其他代理客户端的域名分流由客户端管理，报告中显示为未验证。规则命中后，工具沿代理组的当前选择检查最终出口；直连或无法确定出口时会告警。
 
 Claude Desktop 按应用标识发现，非标准位置可通过 `CC_DOIT_DESKTOP_APP` 指定 .app 路径。安装周检时会保存上述路径设置。过滤器中的签名要求用于验证官方 Claude Desktop 的发布者和产品身份。
 
-传入 `verify --network` 后，经代理探测 Anthropic 和 Cloudflare，并分别经代理和强制直连访问国内出口查询服务。出口一致仅表示这两次请求观测到相同 IP。浏览器检查读取磁盘首选项。UDP 采样记录采样窗口内的套接字，不产生测试流量。
+传入 `verify --network` 后，经代理探测 Anthropic 和 Cloudflare，并分别经代理和强制直连访问国内出口查询服务。出口一致仅表示这两次请求观测到相同 IP。浏览器检查逐个读取 Chrome 和 Edge 用户数据目录中具有 Preferences 文件的 profile。UDP 采样记录采样窗口内的套接字，不产生测试流量。
 
 ### 可选桌面端 UDP 过滤组件
 
