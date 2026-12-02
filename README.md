@@ -45,6 +45,16 @@ Claude Desktop 按应用标识发现，非标准位置可通过 `CC_DOIT_DESKTOP
 
 传入 `verify --network` 后，经代理探测 Anthropic 和 Cloudflare，并分别经代理和强制直连访问国内出口查询服务。出口一致仅表示这两次请求观测到相同 IP。浏览器检查逐个读取 Chrome 和 Edge 用户数据目录中具有 Preferences 文件的 profile。UDP 采样记录采样窗口内的套接字，不产生测试流量。
 
+### 周检与本地记录
+
+周检需显式执行 `schedule install`。这会在当前用户的图形登录会话中加载 `~/Library/LaunchAgents/io.github.dd-bear.cc-doit.plist`，每周一 10:00 执行 `verify`，并在后续登录时由 launchd 加载。默认只做本地校验；安装时加 `--network` 才会执行上文的外部网络探测。运行 `schedule status` 查看状态。用原安装位置的 CLI 执行 `schedule remove` 后，再查状态应为 `missing`，对应 plist 也应已移除。
+
+| 记录 | 内容与保留方式 |
+|---|---|
+| 基线和校验报告 | 状态目录中的 `baseline-latest.json`、`verify-latest.json` 分别在下次同类检查时覆盖。可能包含代理地址、出口 IP 和国家、DNS、IPv6 地址、浏览器配置状态及软件版本。没有定期过期策略，可按需手动删除这两个文件；再次运行会重新生成。 |
+| 配置和回滚记录 | `config.json` 保存用户设置，可用 `setup clear` 清除。路由回滚文件 `verge-route.json` 包含修改前后的完整 YAML，可能含原代理配置中的凭据；浏览器回滚文件保存原 WebRTC 首选项。请保留到对应回滚成功并核实结果，再清理剩余状态文件。分享诊断信息时仅选取必要的已脱敏字段。 |
+| UDP 采样和过滤日志 | `desktop --sample` 将进程 ID 和观测到的 UDP 端点输出到终端。签名过滤器的丢弃事件进入 macOS 统一日志，消息正文只说明已丢弃经身份验证的 Claude 出站 UDP 流。历史事件的保留与轮转由 macOS 管理，项目没有设定固定保留天数。停用周检或卸载扩展后，已有报告和系统日志仍按各自方式保留。 |
+
 ### 可选桌面端 UDP 过滤组件
 
 在仓库根目录运行 `python3 macos/firewall/build.py /tmp/cc-doit-build` 可编译原生宿主和 Network Extension，需要 Xcode Command Line Tools。部署需要为宿主和系统扩展分别准备匹配 bundle ID 的 Developer ID provisioning profile，并包含 Network Extension 权限，宿主还需要 System Extension 安装权限。
@@ -67,6 +77,12 @@ python3 macos/firewall/build.py ./signed-build --team "$TEAM_ID" --identity "$SI
 ```sh
 /usr/bin/log stream --style compact --predicate 'subsystem == "io.github.dd-bear.cc-doit.firewall.filter" AND category == "verdict"'
 ```
+
+#### 回滚过滤配置与完整卸载
+
+1. **停用过滤**。在宿主仍安装时执行 `firewall rollback`，再运行 `firewall status`，预期为 `disabled`。这一步移除本工具的网络过滤配置，宿主和已注册的系统扩展仍可能存在。
+2. **完整卸载组件**。通过 Finder 将 `/Applications/CCDoitFirewall.app` 移到废纸篓，按 macOS 提示授权；若系统提示等待重启，重启后再复核。macOS 随宿主应用的删除处理其系统扩展。[Apple 系统扩展说明](https://developer.apple.com/documentation/systemextensions)
+3. **复核两个状态**。运行 `firewall status` 确认宿主为 `not-installed`，再运行 `systemextensionsctl list` 确认已无 `io.github.dd-bear.cc-doit.firewall.filter` 条目。若仍显示等待卸载，记录当前状态，待系统完成后复查。要同时取消周检，另行执行 `schedule remove`。
 
 ## Windows 功能（S0 → S6）
 

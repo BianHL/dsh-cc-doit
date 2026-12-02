@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """CC_Doit for macOS. Requires Python 3.9+ and standard macOS commands."""
 
 import argparse

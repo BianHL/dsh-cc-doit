@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Run with python3 tests/test-macos.py on macOS."""
 
 import importlib.util

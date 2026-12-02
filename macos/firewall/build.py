@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Build a local app; optionally sign using matching Developer ID provisioning profiles."""
 import argparse
 from pathlib import Path

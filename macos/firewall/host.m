@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #import <NetworkExtension/NetworkExtension.h>
 #import <SystemExtensions/SystemExtensions.h>
 

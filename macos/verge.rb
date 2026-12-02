@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 # Operate on the active profile's rules extension. Verge renders it on reapply.
 require 'yaml'
 require 'json'
